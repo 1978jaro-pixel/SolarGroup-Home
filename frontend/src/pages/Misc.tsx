@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { getSaverMinutes, setSaverMinutes } from "../components/Screensaver";
+import { getWakeGuardSeconds, setWakeGuardSeconds } from "../components/WakeGuard";
 import { displayInfo, getReduceMotion, measureFps, setReduceMotion, type DisplayInfo } from "../utils/display";
 import { isKiosk, setKiosk } from "../utils/kiosk";
 import { Icon } from "../components/Icon";
@@ -45,6 +46,9 @@ export function SettingsPage() {
             <Link to="/miestnosti" className="btn">
               <Icon name="more" size={18} /> Všetky moduly
             </Link>
+            <Link to="/kalendar" className="btn">
+              <Icon name="calendar" size={18} /> Google Kalendár
+            </Link>
           </div>
         </Card>
       </div>
@@ -57,6 +61,7 @@ function KioskSettings() {
   const [kiosk, setKioskState] = useState(isKiosk);
   const [saver, setSaver] = useState(String(getSaverMinutes()));
   const [calm, setCalm] = useState(getReduceMotion);
+  const [wake, setWake] = useState(String(getWakeGuardSeconds()));
   return (
     <Card title="Tento displej" icon="settings">
       <div className="row row--between gap-s">
@@ -90,6 +95,24 @@ function KioskSettings() {
           }}
         />
         <p className="muted small mt">HDMI výstup sa nevypína, preto sa obraz vždy obnoví dotykom. Predvolene je šetrič vypnutý.</p>
+      </div>
+      <div>
+        <p className="mb-s">Prebudenie uspaného displeja (prvý dotyk iba zobudí a otvorí Môj domov)</p>
+        <Segmented
+          label="Prebudenie displeja"
+          value={wake}
+          options={[
+            { value: "0", label: "Vypnuté" },
+            { value: "30", label: "30 s" },
+            { value: "60", label: "1 min" },
+            { value: "300", label: "5 min" },
+          ]}
+          onChange={(v) => {
+            setWake(v);
+            setWakeGuardSeconds(Number(v));
+          }}
+        />
+        <p className="muted small mt">Musí zodpovedať času uspávania v systéme (swayidle, predvolene 30 s). Na displeji zariadenia je predvolene zapnuté.</p>
       </div>
       <div className="row row--between gap-s">
         <span>

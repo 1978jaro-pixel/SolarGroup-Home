@@ -89,6 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(radio.router)
     app.include_router(weather_maps.router)
     app.include_router(calendar.router)
+    app.include_router(calendar.public)
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def api_not_found(path: str):

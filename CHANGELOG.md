@@ -1,5 +1,41 @@
 # Changelog – SolarGroup Home
 
+## 0.5.5 – 26. 11. 2026 – Google Kalendár, prebudenie displeja (obsahuje všetky opravy 0.5.4)
+
+### Opravené – Google Kalendár
+- **Prepojenie s Google sa nikdy nedokončilo.** Návratová adresa z Google (`/api/calendar/google/callback`)
+  vyžadovala prihlasovacie cookie dashboardu, ktoré má `SameSite=Strict` – prehliadač ho pri návrate zo stránky
+  `accounts.google.com` neposiela, backend odpovedal HTTP 401 „Vyžaduje sa prihlásenie“. Overené v Chromiu
+  (cudzia stránka → presmerovanie → 401, priamo → 200). Návrat teraz chráni jednorazový `state` (10 min) + PKCE.
+- **Prihlásenie z notebooku nebolo možné** (klient „Desktop app“ vracia prehliadač na 127.0.0.1). Teraz sa Google
+  otvorí v novej karte a adresa z adresného riadka sa vloží do dashboardu → **Dokončiť prepojenie**.
+- **Klient Google sa dal nastaviť iba v `backend/.env` na Pi.** Teraz v dashboarde (Kalendár / Nastavenia →
+  Google Kalendár): Client ID + secret alebo celý stiahnutý JSON; uložené šifrovane, `.env` má prednosť.
+- Displej otvorený cez `localhost` (nie `127.0.0.1`) bol odmietnutý – teraz sa po prihlásení vráti na pôvodnú adresu.
+- Opätovné prihlásenie toho istého účtu vytváralo duplicitný zdroj – teraz obnoví token a zachová výber kalendárov;
+  pri zrušenom prístupe (`invalid_grant`) tlačidlo **Prihlásiť znova**.
+- Zoznam kalendárov účtu sa pri každej synchronizácii aktualizuje (nové pribudnú vypnuté, zmazané zmiznú).
+- Nový obnovovací token od Google sa uloží; zrušený access token (HTTP 401) sa raz obnoví; chyby Google
+  (`redirect_uri_mismatch`, `invalid_client`, `accessNotConfigured`…) sa zobrazia s kódom.
+- Nový návod `docs/GOOGLE_KALENDAR.md` – Google Cloud Console krok za krokom (Google Auth Platform).
+
+### Opravené – prebudenie uspaného displeja
+- **Prvý dotyk na zhasnutom displeji stlačil tlačidlo pod prstom.** `swayidle` + `wlopm --off` vypne iba obraz,
+  labwc dotyk ďalej doručuje do Chromia. Aplikácia teraz meria nečinnosť rovnako ako swayidle (30 s) a sekundu
+  pred uspaním položí nad obrazovku neviditeľnú vrstvu: prvý dotyk – celé gesto vrátane zdvihnutia prsta,
+  emulovaných mouse/click udalostí a opakovaného ťuknutia počas rozsvecovania – iba zobudí a otvorí **Môj domov**.
+  Ďalší samostatný dotyk ovláda normálne. Prihlásenie, rádio a procesy na pozadí bežia ďalej (bez načítania stránky).
+- Predvolene zapnuté na displeji zariadenia (kiosk / 127.0.0.1 / localhost), na notebooku vypnuté;
+  **Nastavenia → Tento displej → Prebudenie displeja** (Vypnuté / 30 s / 1 min / 5 min).
+- Rovnaká chyba v šetriči obrazovky aplikácie (čierna plocha zmizla už pri dotyku) – opravená.
+- Autostart labwc, swayidle, wlopm, kiosk ani HDMI sa nemenia. Preflight iba vypíše čas swayidle.
+
+### Testy
+- Backend 90 (nové a rozšírené: callback bez cookie, prihlásenie z notebooku, klient v dashboarde, opätovné prihlásenie,
+  zrušený token). Frontend 68 (nové: klient Google, vloženie adresy, prebudenie displeja).
+- Nový `frontend/e2e/wake-check.mjs` – skutočné dotykové udalosti v Chromiu (ťuknutie, dlhý dotyk s posunom,
+  opakované ťuknutie): 10/10 pri 3 s aj pri skutočných 30 s. Kiosk 125/125.
+
 ## 0.5.4 – 26. 11. 2026 – oprava počasia a radaru zrážok
 
 ### Opravené

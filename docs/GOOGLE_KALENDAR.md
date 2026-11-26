@@ -1,99 +1,115 @@
-# Google Kalendár v SolarGroup Home
+# Google Kalendár v SolarGroup Home (od verzie 0.5.5)
 
-SolarGroup Home zobrazuje udalosti z kalendára dvomi spôsobmi. Môžete použiť jeden alebo oba naraz.
+SolarGroup Home zobrazuje udalosti z Google Kalendára na hlavnej obrazovke (karta Kalendár: dnešné
+a najbližšie udalosti) aj na stránke **Kalendár** (dnes a najbližšie / týždeň / mesiac).
 
-| Spôsob | Výhody | Nevýhody |
-|---|---|---|
-| **A. Google OAuth 2.0** (odporúčané) | výber kalendárov, oficiálne API, prístup sa dá kedykoľvek zrušiť v účte Google | jednorazové nastavenie v Google Cloud Console |
-| **B. Súkromná adresa iCal** | nastavenie za 1 minútu, funguje aj pre iné služby (Outlook, iCloud, Nextcloud) | jedna adresa = jeden kalendár; kto adresu pozná, kalendár vidí |
+Spôsoby pripojenia (dajú sa kombinovať):
 
-V oboch prípadoch platí:
-- heslo k účtu Google SolarGroup Home **nikdy nepýta a neukladá**;
-- prístup je **iba na čítanie** (rozsah `https://www.googleapis.com/auth/calendar.readonly`);
-- obnovovací token Google aj súkromná adresa iCal sa ukladajú **šifrovane** (Fernet/AES) v databáze;
-  kľúč je v súbore `data/secret.key` s právami `0600` (číta ho iba používateľ služby);
-- tajomstvá sa nikdy neposielajú do prehliadača ani do API odpovedí;
-- synchronizácia beží na pozadí každých 10 minút (`SGH_CALENDAR_SYNC_MINUTES`) a neblokuje dashboard;
-- bez internetu sa zobrazia posledné uložené udalosti s označením **„Nesynchronizované“**.
+| Spôsob | Kedy |
+|---|---|
+| **A. Google účet (OAuth 2.0)** – odporúčané | výber kalendárov, prístup sa dá kedykoľvek zrušiť v účte Google; jednorazovo ~10 min v Google Cloud Console |
+| **B. Súkromná adresa iCal** | rýchle pripojenie jedného kalendára bez Google Cloud Console |
 
-> Zálohujte `data/secret.key` spolu s databázou. Bez kľúča sa uložené tokeny nedajú dešifrovať
-> a kalendár treba pripojiť znova (udalosti ani nastavenia domu sa nestratia).
+Bezpečnosť v oboch prípadoch:
+- heslo k účtu Google SolarGroup Home **nikdy nepýta ani neukladá** – zadáva sa iba na stránke `accounts.google.com`;
+- prístup je **iba na čítanie** (`https://www.googleapis.com/auth/calendar.readonly`);
+- Client secret, obnovovací token Google aj iCal adresa sú v databáze **šifrované** (kľúč `data/secret.key`, práva `0600`);
+- tajomstvá sa nikdy neposielajú do prehliadača ani do odpovedí API;
+- synchronizácia beží na pozadí každých 10 minút, obrazovka sa obnovuje každých 5 minút;
+- bez internetu ostanú posledné udalosti s označením **„Nesynchronizované“**;
+- časy sa zobrazujú v pásme **Europe/Bratislava** (aj celodenné udalosti a prechod letný/zimný čas).
 
 ---
 
-## A. Google OAuth 2.0
+## A. Google účet (OAuth 2.0)
 
-### 1. Projekt v Google Cloud Console (raz, cca 10 minút)
+### A1. Google Cloud Console – jednorazovo (na PC/notebooku)
 
-1. Otvorte <https://console.cloud.google.com/> a prihláste sa účtom, ktorého kalendár chcete zobrazovať.
-2. Hore **Vybrať projekt → Nový projekt**, názov napr. `SolarGroup Home`, **Vytvoriť**.
-3. **APIs & Services → Library** → vyhľadajte **Google Calendar API** → **Enable**.
-4. **APIs & Services → OAuth consent screen** (v novom rozhraní *Google Auth Platform → Branding / Audience*):
-   - User type: **External**;
-   - App name: `SolarGroup Home`, support e-mail: váš e-mail;
-   - Scopes (*Data access*): pridajte iba `.../auth/calendar.readonly`;
-   - **Publishing status: In production** – tlačidlo *Publish app*.
-     V stave *Testing* Google obnovovací token po 7 dňoch zruší a kalendár by sa prestal synchronizovať.
-     Pre súkromné použitie s rozsahom iba na čítanie overenie aplikácie Googlom nie je potrebné;
-     pri prihlásení sa zobrazí upozornenie „Google túto aplikáciu neoveril“ → **Rozšírené → Prejsť na SolarGroup Home**.
-5. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
-   - Application type: **Desktop app**, názov `SolarGroup Home Pi`;
-   - **Create** → skopírujte **Client ID** a **Client secret**.
+Prihláste sa účtom, ktorého kalendár chcete zobrazovať. Google rozhranie občas premenúva položky;
+v zátvorkách sú staršie názvy.
 
-### 2. Nastavenie na Raspberry Pi
+1. Otvorte <https://console.cloud.google.com/projectcreate>
+   - **Project name:** `SolarGroup Home` → **Create**. Hore v lište skontrolujte, že je vybraný tento projekt.
+2. Zapnite Calendar API: <https://console.cloud.google.com/apis/library/calendar-json.googleapis.com>
+   → **Enable** (Povoliť).
+3. **Google Auth Platform** (*APIs & Services → OAuth consent screen*):
+   <https://console.cloud.google.com/auth/overview> → **Get started**
+   - **App information:** App name `SolarGroup Home`, User support email = váš e-mail → **Next**;
+   - **Audience:** **External** → **Next**;
+   - **Contact information:** váš e-mail → **Next**; súhlas s pravidlami → **Continue** → **Create**.
+4. **Data access** (*Scopes*): <https://console.cloud.google.com/auth/scopes>
+   → **Add or remove scopes** → do filtra napíšte `calendar.readonly` → zaškrtnite
+   `.../auth/calendar.readonly` („See and download any calendar you can access…“) → **Update** → **Save**.
+5. **Audience:** <https://console.cloud.google.com/auth/audience>
+   - **Publishing status → Publish app → Confirm** (stav **In production**).
+     V stave *Testing* Google obnovovací token po 7 dňoch zruší a synchronizácia by sa zastavila.
+     Overenie aplikácie Googlom pre súkromné použitie netreba.
+   - (Ak aplikáciu necháte v *Testing*, pridajte svoj účet v časti **Test users** a počítajte
+     s opätovným prihlásením každých 7 dní.)
+6. **Clients** (*Credentials*): <https://console.cloud.google.com/auth/clients> → **Create client**
+   - **Application type:** **Desktop app** (nie *Web application*);
+   - **Name:** `SolarGroup Home Pi` → **Create**;
+   - v okne s výsledkom kliknite **Download JSON** (súbor `client_secret_….json`), alebo si skopírujte
+     **Client ID** (končí `.apps.googleusercontent.com`) a **Client secret** (začína `GOCSPX-`).
+     Nové rozhranie zobrazí Client secret celý iba pri vytvorení – preto JSON stiahnite.
 
-Do súboru `backend/.env` v adresári aplikácie (napr. `/opt/solargroup-home/current/backend/.env`
-podľa vašej inštalácie; súbor sa necommituje a inštalátor ho pri aktualizácii zachová) doplňte:
+Pri klientovi typu *Desktop app* sa **návratová adresa (redirect URI) nikde nezadáva** – Google
+automaticky povoľuje `http://127.0.0.1:<port>`; SolarGroup Home používa
+`http://127.0.0.1:8080/api/calendar/google/callback`.
 
-```ini
-SGH_GOOGLE_CLIENT_ID=xxxxxxxx.apps.googleusercontent.com
-SGH_GOOGLE_CLIENT_SECRET=GOCSPX-...
-SGH_GOOGLE_REDIRECT_URI=http://127.0.0.1:8080/api/calendar/google/callback
-```
+### A2. Zadanie klienta v dashboarde (raz)
 
-Nastavte práva, aby súbor čítal iba používateľ služby, a reštartujte službu:
+Dá sa urobiť z notebooku (odporúčané – je tam klávesnica) aj na displeji.
 
-```bash
-sudo chmod 600 /cesta/k/backend/.env
-sudo systemctl restart solargroup-home
-```
+1. Otvorte dashboard (z notebooku `http://192.168.1.192:8080`), prihláste sa.
+2. **Nastavenia → Google Kalendár** (alebo **Kalendár**), karta **Prepojené kalendáre**.
+3. Do poľa **Client ID** vložte **celý obsah stiahnutého JSON súboru** (otvorte ho v Poznámkovom bloku,
+   Ctrl+A, Ctrl+C) – Client secret sa doplní sám. Alebo vyplňte Client ID a Client secret zvlášť.
+4. **Uložiť klienta Google.** Údaje sa uložia iba na Raspberry Pi, šifrovane.
 
-### 3. Prihlásenie (na displeji zariadenia)
+(Pokročilé: klienta možno namiesto toho zapísať do `backend/.env` ako `SGH_GOOGLE_CLIENT_ID`
+a `SGH_GOOGLE_CLIENT_SECRET`; má potom prednosť pred nastavením v dashboarde.)
 
-1. Na **dotykovom displeji Pi** otvorte **Kalendár → Pripojiť Google Kalendár**.
-2. Otvorí sa stránka Google – prihláste sa a povoľte „Zobraziť udalosti vo všetkých kalendároch“.
-   Heslo zadávate výhradne na stránke `accounts.google.com`.
-3. Po povolení sa vrátite do SolarGroup Home a zobrazí sa „Google Kalendár je prepojený“.
-4. V časti **Prepojené kalendáre** zapnite kalendáre, ktoré sa majú zobrazovať (predvolene iba hlavný).
+### A3. Prihlásenie do Google účtu
 
-**Prečo na displeji zariadenia?** Klient typu *Desktop app* smie po prihlásení vrátiť používateľa iba
-na adresu `127.0.0.1` (počítač, na ktorom beží prehliadač). Google nepovoľuje návrat na adresu
-v domácej sieti (napr. `http://192.168.1.192:8080`). Z telefónu alebo PC v sieti preto tlačidlo
-zobrazí vysvetlenie namiesto prihlásenia. Ak potrebujete prihlásenie aj zo vzdialeného prehliadača,
-je potrebná HTTPS adresa s doménou (reverse proxy) – mimo rozsahu E2.
+**Z notebooku (odporúčané):**
+1. V karte **Prepojené kalendáre** kliknite **Pripojiť Google Kalendár** – otvorí sa nová karta Google.
+2. Vyberte účet, prihláste sa. Pri upozornení „Google túto aplikáciu neoveril“ → **Rozšírené** →
+   **Prejsť na SolarGroup Home (nebezpečné)** – je to vaša vlastná aplikácia.
+3. Povoľte „Zobraziť a stiahnuť kalendáre…“ → **Pokračovať**.
+4. Karta sa pokúsi otvoriť `http://127.0.0.1:8080/…` a zobrazí **„Nedá sa pripojiť“ – to je správne**
+   (adresa 127.0.0.1 ukazuje na notebook, nie na Pi).
+5. Skopírujte **celú adresu z adresného riadka** tej karty (obsahuje `code=`), vráťte sa do dashboardu,
+   vložte ju do poľa **Adresa po prihlásení** → **Dokončiť prepojenie**. Kód platí niekoľko minút
+   a dá sa použiť iba raz.
 
-**Na prihlásenie pripojte dočasne USB klávesnicu.** Dotyková klávesnica SolarGroup Home funguje iba
-v aplikácii, nie na stránke Google. Ak máte zapnuté overenie v dvoch krokoch, potvrďte ho na telefóne.
+**Priamo na displeji Raspberry Pi (Chromium kiosk):** **Kalendár → Pripojiť Google Kalendár**;
+po povolení sa displej sám vráti do dashboardu s hlásením „Google Kalendár je prepojený“. Na zadanie
+e-mailu a hesla na stránke Google treba USB klávesnicu (dotyková klávesnica dashboardu tam nefunguje).
 
-### Zrušenie prístupu
-- v SolarGroup Home: **Kalendár → Prepojené kalendáre → kôš** (token sa vymaže z databázy);
-- v účte Google: <https://myaccount.google.com/permissions> → SolarGroup Home → **Odstrániť prístup**.
+### A4. Výber kalendárov a zobrazenie
+
+- V **Prepojené kalendáre** zapnite kalendáre, ktoré sa majú zobrazovať (predvolene hlavný).
+  Nové kalendáre účtu sa pri synchronizácii doplnia (vypnuté), zmazané zmiznú.
+- Hlavná obrazovka **Môj domov** ukazuje dnešné a najbližšie udalosti; stránka **Kalendár** deň/týždeň/mesiac.
+- **Synchronizovať teraz** spustí synchronizáciu okamžite.
+
+### Opätovné prihlásenie a zrušenie prístupu
+- Ak Google prístup zruší (zmena hesla, odobratie prístupu, aplikácia v *Testing*), pri účte sa zobrazí
+  chyba a tlačidlo **Prihlásiť znova** – výber kalendárov sa zachová.
+- Odpojenie: **Prepojené kalendáre → kôš** (token sa vymaže z Pi) a v účte Google
+  <https://myaccount.google.com/connections> → SolarGroup Home → **Odstrániť všetky prepojenia**.
 
 ---
 
 ## B. Súkromná adresa iCal
 
-1. Na počítači otvorte <https://calendar.google.com> → **⚙ Nastavenia** → vľavo vyberte kalendár.
-2. Časť **Integrovať kalendár** → **Tajná adresa vo formáte iCal** → skopírujte.
-3. V SolarGroup Home: **Kalendár → Pridať iCal kalendár** → vložte adresu → **Pridať**.
-   Toto sa dá urobiť aj z prehliadača na PC (napr. `http://192.168.1.192:8080/kalendar`) –
-   adresu stačí skopírovať a vložiť, na Pi netreba klávesnicu.
-   Adresa sa pred uložením overí (stiahnutie a kontrola formátu) a uloží sa šifrovane.
+1. Na PC: <https://calendar.google.com> → **⚙ Nastavenia** → vľavo vyberte kalendár →
+   **Integrovať kalendár** → **Tajná adresa vo formáte iCal** → skopírujte.
+2. V dashboarde: **Kalendár → Prepojené kalendáre → Súkromná adresa** → vložte → **Pridať iCal kalendár**.
 
-Adresu nezdieľajte – kto ju pozná, vidí udalosti. Ak unikne, v Google Kalendári ju **Obnovte**
-a v SolarGroup Home pridajte novú.
-
-Podporované sú aj adresy `webcal://` a iCal adresy iných služieb (Outlook, iCloud, Nextcloud).
+Adresu nezdieľajte; ak unikne, v Google Kalendári ju **Obnovte** a pridajte novú. Podporované sú aj
+`webcal://` a adresy Outlook, iCloud, Nextcloud.
 
 ---
 
@@ -101,12 +117,23 @@ Podporované sú aj adresy `webcal://` a iCal adresy iných služieb (Outlook, i
 
 | Hlásenie | Príčina a riešenie |
 |---|---|
-| „Google Kalendár nie je nastavený“ | chýba `SGH_GOOGLE_CLIENT_ID`/`SECRET` v `backend/.env`, alebo služba nebola reštartovaná |
-| „Prihlásenie Google spustite priamo na displeji zariadenia“ | otvorili ste stránku z inej adresy než `127.0.0.1:8080` – pozri krok 3 |
-| `redirect_uri_mismatch` | klient nie je typu *Desktop app*, alebo `SGH_GOOGLE_REDIRECT_URI` nezodpovedá porte služby |
-| Po týždni prestane synchronizácia, chyba `invalid_grant` | aplikácia je v stave *Testing* – prepnite na *In production* a pripojte kalendár znova |
-| „Nesynchronizované – posledné údaje …“ | Pi nemá internet alebo Google/iCal neodpovedá; zobrazené sú posledné uložené udalosti |
+| tlačidlo **Pripojiť Google Kalendár** je sivé | najprv uložte klienta Google (A2) |
+| „Klient je typu Web application“ | vytvorte klienta typu **Desktop app** (A1 krok 6) |
+| Google: `Error 400: redirect_uri_mismatch` | klient nie je *Desktop app*, alebo služba nebeží na porte 8080 – nastavte `SGH_GOOGLE_REDIRECT_URI=http://127.0.0.1:<port>/api/calendar/google/callback` v `backend/.env` |
+| Google: `Error 403: access_denied` | aplikácia je v *Testing* a účet nie je v **Test users** → A1 krok 5 |
+| „Google odmietol prihlásenie (invalid_client)“ | nesprávny Client ID/secret → **Zmeniť klienta** a vložte JSON znova |
+| „Google odmietol prihlásenie (invalid_grant)“ | kód už bol použitý alebo vypršal → **Pripojiť Google Kalendár** znova a adresu vložte hneď |
+| „Prihlásenie vypršalo alebo je neplatné“ | od kliknutia na Pripojiť prešlo viac ako 10 min, alebo sa medzitým reštartovala služba → znova |
+| „Vložte celú adresu z adresného riadka“ | skopírovaná bola iba časť adresy – musí obsahovať `state=` aj `code=` |
+| „Google API … accessNotConfigured / PERMISSION_DENIED“ | Calendar API nie je zapnuté v projekte (A1 krok 2) |
+| „… vypršal (invalid_grant) – prihláste sa znova“ po 7 dňoch | aplikácia je v *Testing* → **Publish app** (A1 krok 5) a **Prihlásiť znova** |
+| „Nesynchronizované – posledné údaje …“ | Pi nemá internet alebo Google neodpovedá; zobrazené sú posledné uložené udalosti |
 
-Stav **neoverené na reálnom zariadení**: prihlásenie Google a stiahnutie skutočnej iCal adresy
-boli otestované iba so simulovaným Google API (automatické testy). Na Pi ich treba overiť podľa
-tohto návodu.
+### Prečo predtým prepojenie nefungovalo (opravené v 0.5.5)
+Návratová adresa z Google (`/api/calendar/google/callback`) vyžadovala prihlasovacie cookie dashboardu.
+Cookie má z bezpečnostných dôvodov `SameSite=Strict`, a preto ho prehliadač pri návrate zo stránky
+`accounts.google.com` neposlal – backend odpovedal „Vyžaduje sa prihlásenie“ (HTTP 401) a prepojenie
+sa nikdy nedokončilo. Overené v Chromiu. Návrat teraz chráni jednorazový `state` (10 min) a PKCE.
+Ďalej: prihlásenie bolo možné iba na displeji Pi (z notebooku chyba), klient sa dal nastaviť iba
+v `backend/.env`, displej s adresou `localhost` bol odmietnutý, nové kalendáre účtu sa nedopĺňali
+a opätovné prihlásenie vytváralo duplicitný zdroj.

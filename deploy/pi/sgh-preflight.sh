@@ -73,13 +73,24 @@ done
 env="$HOME/.config/solargroup-home/kiosk.env"
 if [ -f "$env" ]; then
   url=$(sed -n 's/^SGH_BASE_URL=//p' "$env" | tail -n1)
+  url="${url:-http://127.0.0.1:8080}"  # predvolená adresa kiosku (sgh-common.sh)
   case "$url" in
-    http://127.0.0.1:* | http://localhost:*) ok "kiosk otvára $url – prihlásenie Google na displeji bude fungovať" ;;
-    *) warn "kiosk otvára $url – na prihlásenie Google musí kiosk otvárať http://127.0.0.1:<port> (docs/GOOGLE_KALENDAR.md)" ;;
+    http://127.0.0.1:* | http://localhost:*) ok "kiosk otvára $url – prihlásenie Google priamo na displeji a ochrana prvého dotyku po prebudení budú fungovať" ;;
+    *) warn "kiosk otvára $url – Google sa prepojí z notebooku vložením adresy; ochranu prvého dotyku zapnite v Nastavenia → Tento displej (docs/GOOGLE_KALENDAR.md)" ;;
   esac
 fi
 if sudo test -r "$APP_DIR/backend/.env"; then
-  sudo grep -q '^SGH_GOOGLE_CLIENT_ID=.' "$APP_DIR/backend/.env" && ok "Google Client ID je v backend/.env" || info "  Google Kalendár zatiaľ nie je nastavený (voliteľné, dá sa neskôr)"
+  sudo grep -q '^SGH_GOOGLE_CLIENT_ID=.' "$APP_DIR/backend/.env" && ok "Google Client ID je v backend/.env" || info "  Google Kalendár: klient sa zadáva v dashboarde (Nastavenia → Google Kalendár), voliteľné"
+fi
+# uspávanie displeja (iba čítanie): ochrana prvého dotyku v aplikácii má predvolene 30 s ako swayidle
+auto="$HOME/.config/labwc/autostart"
+idle=$(sed -n 's/^[^#]*swayidle.*timeout \([0-9][0-9]*\).*/\1/p' "$auto" 2>/dev/null | head -n1)
+if [ -z "$idle" ]; then
+  info "  uspávanie displeja (swayidle) v $auto nenájdené – ochrana prvého dotyku sa zapne iba ručne"
+elif [ "$idle" = 30 ]; then
+  ok "uspávanie displeja po 30 s (swayidle) – zodpovedá ochrane prvého dotyku v aplikácii"
+else
+  warn "swayidle uspáva po $idle s – v dashboarde nastavte Nastavenia → Tento displej → Prebudenie displeja na rovnaký čas"
 fi
 command -v aplay >/dev/null && { info "  zvukové výstupy:"; aplay -l 2>/dev/null | sed -n 's/^card/    card/p'; }
 

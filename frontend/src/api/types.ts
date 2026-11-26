@@ -333,7 +333,13 @@ export interface CalendarSource {
 
 export interface CalendarStatus {
   google_configured: boolean;
+  /** "env" = backend/.env, "app" = zadané v dashboarde (šifrovane), null = nenastavené */
+  google_client_source?: "env" | "app" | null;
+  google_client_id?: string;
   google_login_host: string;
+  google_redirect_uri?: string;
+  /** prehliadač beží na zariadení s backendom (displej Pi) – Google sa vráti priamo sem */
+  same_device?: boolean;
   sync_minutes: number;
   sources: CalendarSource[];
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { RELEASE_MS } from "./WakeGuard";
 
 /**
  * Voliteľný šetrič obrazovky v aplikácii (predvolene VYPNUTÝ).
@@ -37,8 +38,13 @@ export function Screensaver() {
 
   useEffect(() => {
     const update = () => setMinutes(getSaverMinutes());
+    const woke = () => setActive(false); // prebudenie displeja (WakeGuard) – dotyk už bol pohltený
     window.addEventListener("sgh-screensaver", update);
-    return () => window.removeEventListener("sgh-screensaver", update);
+    window.addEventListener("sgh-wake", woke);
+    return () => {
+      window.removeEventListener("sgh-screensaver", update);
+      window.removeEventListener("sgh-wake", woke);
+    };
   }, []);
 
   // počas šetriča (čierna obrazovka) sa pozastavia všetky animácie – Pi nevykresľuje to, čo nie je vidieť
@@ -72,11 +78,17 @@ export function Screensaver() {
       role="button"
       aria-label="Zobudiť obrazovku"
       tabIndex={-1}
+      // čierna plocha zmizne až po skončení dotyku (+ rezerva), inak by emulovaný click
+      // po zdvihnutí prsta stlačil tlačidlo, ktoré sa medzitým objavilo pod prstom
       onPointerDown={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        setActive(false);
       }}
+      onPointerUp={(e) => {
+        e.stopPropagation();
+        window.setTimeout(() => setActive(false), RELEASE_MS);
+      }}
+      onPointerCancel={() => window.setTimeout(() => setActive(false), RELEASE_MS)}
       onClick={(e) => e.stopPropagation()}
     />
   );

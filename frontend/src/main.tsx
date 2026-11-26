@@ -7,6 +7,7 @@ import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
 import { Screensaver } from "./components/Screensaver";
 import { VirtualKeyboard } from "./components/VirtualKeyboard";
+import { WakeGuard } from "./components/WakeGuard";
 import { AppProvider } from "./hooks/AppContext";
 import { RadioProvider } from "./radio/RadioProvider";
 import { applyReduceMotion } from "./utils/display";
@@ -27,6 +28,7 @@ createRoot(document.getElementById("root")!).render(
           <App />
           <VirtualKeyboard />
           <Screensaver />
+          <WakeGuard />
         </RadioProvider>
       </AppProvider>
     </BrowserRouter>

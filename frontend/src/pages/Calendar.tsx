@@ -179,6 +179,72 @@ function MonthGrid({ month, events, selected, onSelect }: { month: Date; events:
 
 // --- Nastavenia zdrojov ---------------------------------------------------------------
 
+/** Client ID a secret z Google Cloud Console – zadané v dashboarde, uložené na zariadení šifrovane. */
+function GoogleClient({ status, onSaved }: { status: CalendarStatus; onSaved: () => void }) {
+  const [edit, setEdit] = useState(false);
+  const [id, setId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (status.google_client_source === "env")
+    return <p className="muted small">Klient Google je nastavený v backend/.env ({status.google_client_id}).</p>;
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr("");
+    try {
+      await api.put("/api/calendar/google/client", { client_id: id, client_secret: secret });
+      setEdit(false);
+      setId("");
+      setSecret("");
+      onSaved();
+    } catch (ex) {
+      setErr(ex instanceof ApiError ? ex.message : "Uloženie zlyhalo");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (status.google_configured && !edit)
+    return (
+      <p className="muted small">
+        Klient Google: {status.google_client_id} · prihlásenie {status.same_device === false ? "z tohto počítača vložením adresy" : "priamo na tomto displeji"}; heslo zadávate iba na stránke Google.{" "}
+        <button type="button" className="link-btn" onClick={() => setEdit(true)}>
+          Zmeniť klienta
+        </button>
+      </p>
+    );
+  const isJson = id.trim().startsWith("{");
+  return (
+    <form className="radio-custom" onSubmit={(e) => void save(e)}>
+      <p className="small">
+        Nastavenie Google Kalendára (raz): v Google Cloud Console vytvorte klienta OAuth typu <strong>Desktop app</strong> a vložte sem jeho údaje – postup je v návode
+        docs/GOOGLE_KALENDAR.md. Údaje sa uložia iba na tomto zariadení, šifrovane.
+      </p>
+      <label>
+        Client ID (alebo celý obsah stiahnutého súboru client_secret_….json)
+        <input value={id} onChange={(e) => setId(e.target.value)} required autoComplete="off" placeholder="123456-abc.apps.googleusercontent.com" />
+      </label>
+      {!isJson && (
+        <label>
+          Client secret
+          <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} required autoComplete="off" placeholder="GOCSPX-…" />
+        </label>
+      )}
+      <div className="row gap-s wrap">
+        <button type="submit" className="btn" disabled={busy}>
+          <Icon name="lock" size={18} /> {busy ? "Ukladá sa…" : "Uložiť klienta Google"}
+        </button>
+        {edit && (
+          <button type="button" className="btn" onClick={() => setEdit(false)}>
+            Zrušiť
+          </button>
+        )}
+      </div>
+      {err && <p className="card-error">{err}</p>}
+    </form>
+  );
+}
+
 function Sources({ onChange }: { onChange: () => void }) {
   const st = useResource<CalendarStatus>("/api/calendar/status", 60000);
   const [params] = useSearchParams();
@@ -210,13 +276,36 @@ function Sources({ onChange }: { onChange: () => void }) {
       setBusy(false);
     }
   };
+  // Notebook/telefón: Google po prihlásení otvorí http://127.0.0.1… na TOMTO počítači (stránka sa
+  // nenačíta) – adresu z adresného riadka používateľ vloží sem a backend prihlásenie dokončí.
+  const [paste, setPaste] = useState<string | null>(null);
   const google = async () => {
     setMsg(null);
     try {
-      const r = await api.get<{ url: string }>("/api/calendar/google/start");
-      window.location.assign(r.url);
+      const r = await api.get<{ url: string; same_device?: boolean }>("/api/calendar/google/start");
+      if (r.same_device !== false) {
+        window.location.assign(r.url);
+        return;
+      }
+      window.open(r.url, "_blank", "noopener");
+      setPaste("");
     } catch (ex) {
       setMsg({ ok: false, text: ex instanceof ApiError ? ex.message : "Prihlásenie nie je dostupné" });
+    }
+  };
+  const finish = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api.post("/api/calendar/google/finish", { url: paste });
+      setPaste(null);
+      setMsg({ ok: true, text: "Google Kalendár je prepojený." });
+      await refresh();
+    } catch (ex) {
+      setMsg({ ok: false, text: ex instanceof ApiError ? ex.message : "Prepojenie zlyhalo" });
+    } finally {
+      setBusy(false);
     }
   };
   const data = st.data;
@@ -232,6 +321,11 @@ function Sources({ onChange }: { onChange: () => void }) {
                   <strong>{s.name}</strong>
                   <small className="muted">{s.kind === "google" ? s.account : "súkromná iCal adresa (uložená šifrovane)"}</small>
                   <small className={s.last_error ? "card-error" : "muted"}>{s.last_error ? s.last_error : s.last_ok ? `Synchronizované ${formatDateTime(s.last_ok)}` : "Čaká na synchronizáciu"}</small>
+                  {s.kind === "google" && s.last_error && data.google_configured && (
+                    <button type="button" className="btn mt" onClick={() => void google()}>
+                      Prihlásiť znova
+                    </button>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -268,7 +362,7 @@ function Sources({ onChange }: { onChange: () => void }) {
         <p className="muted">Zatiaľ nie je prepojený žiadny kalendár.</p>
       )}
       <div className="row gap-s wrap">
-        <button type="button" className="btn btn--primary" onClick={() => void google()} disabled={!data?.google_configured} title={data?.google_configured ? "" : "Google Kalendár nie je nastavený – pozri návod"}>
+        <button type="button" className="btn btn--primary" onClick={() => void google()} disabled={!data?.google_configured} title={data?.google_configured ? "" : "Najprv uložte klienta Google (nižšie)"}>
           <Icon name="calendar" size={18} /> Pripojiť Google Kalendár
         </button>
         <button
@@ -282,8 +376,27 @@ function Sources({ onChange }: { onChange: () => void }) {
           <Icon name="refresh" size={18} /> Synchronizovať teraz
         </button>
       </div>
-      {data && !data.google_configured && <p className="muted small">Google Kalendár ešte nie je nastavený na tomto zariadení (Client ID v backend/.env) – postup je v návode docs/GOOGLE_KALENDAR.md.</p>}
-      {data?.google_configured && <p className="muted small">Prihlásenie Google sa spúšťa priamo na displeji zariadenia ({data.google_login_host}); heslo zadávate iba na stránke Google.</p>}
+      {paste !== null && (
+        <form className="radio-custom" onSubmit={(e) => void finish(e)}>
+          <p className="small">
+            V novej karte sa prihláste do Google a povoľte prístup. Potom sa karta pokúsi otvoriť adresu <code>{data?.google_login_host}</code> a
+            zobrazí chybu „Nedá sa pripojiť“ – to je v poriadku. Skopírujte <strong>celú adresu z adresného riadka</strong> tej karty a vložte ju sem:
+          </p>
+          <label>
+            Adresa po prihlásení
+            <input value={paste} onChange={(e) => setPaste(e.target.value)} required placeholder="http://127.0.0.1:8080/api/calendar/google/callback?state=…&code=…" />
+          </label>
+          <div className="row gap-s wrap">
+            <button type="submit" className="btn btn--primary" disabled={busy}>
+              <Icon name="check" size={18} /> {busy ? "Prepája sa…" : "Dokončiť prepojenie"}
+            </button>
+            <button type="button" className="btn" onClick={() => setPaste(null)}>
+              Zrušiť
+            </button>
+          </div>
+        </form>
+      )}
+      {data && <GoogleClient status={data} onSaved={() => void refresh()} />}
       <form className="radio-custom" onSubmit={(e) => void addIcal(e)}>
         <label>
           Názov

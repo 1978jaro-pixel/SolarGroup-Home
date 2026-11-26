@@ -1,6 +1,7 @@
 """Kalendár: súkromná iCal adresa, Google OAuth 2.0 (simulované API), šifrovanie, offline stav."""
 
 import asyncio
+import json
 import sqlite3
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
@@ -53,7 +54,7 @@ def web(request: httpx.Request) -> httpx.Response:
             )
         return httpx.Response(200, json={"access_token": "AT2", "expires_in": 3600})
     if url.startswith("https://www.googleapis.com/calendar/v3/users/me/calendarList"):
-        assert request.headers["authorization"] == "Bearer AT"
+        assert request.headers["authorization"] in ("Bearer AT", "Bearer AT2")
         return httpx.Response(
             200,
             json={
@@ -84,6 +85,8 @@ def web(request: httpx.Request) -> httpx.Response:
                 ]
             },
         )
+    if "/calendars/sviatky/events" in url:
+        return httpx.Response(200, json={"items": []})
     raise httpx.ConnectError("offline", request=request)
 
 
@@ -176,12 +179,24 @@ def test_google_oauth_flow(cal, tmp_path):
         follow_redirects=False,
     )
     assert bad.status_code == 303 and "google=chyba" in bad.headers["location"]
+    # návrat z accounts.google.com: prehliadač cookie so SameSite=Strict NEPOŠLE (pôvodná chyba)
+    saved = dict(cal.cookies)
+    cal.cookies.clear()
     ok = cal.get(
         "/api/calendar/google/callback",
         params={"code": "kod-123", "state": q["state"][0]},
         follow_redirects=False,
     )
-    assert ok.status_code == 303 and ok.headers["location"] == "/kalendar?google=ok"
+    assert ok.status_code == 303, ok.text
+    assert ok.headers["location"] == "http://testserver/kalendar?google=ok"
+    # kód je jednorazový
+    again = cal.get(
+        "/api/calendar/google/callback",
+        params={"code": "kod-123", "state": q["state"][0]},
+        follow_redirects=False,
+    )
+    assert "google=chyba" in again.headers["location"]
+    cal.cookies.update(saved)
     status = cal.get("/api/calendar/status").json()
     src = status["sources"][0]
     assert src["kind"] == "google" and src["account"] == "jaro@gmail.com"
@@ -196,21 +211,129 @@ def test_google_oauth_flow(cal, tmp_path):
     assert "RT-TAJNE" not in secret and "RT-TAJNE" not in str(status)
 
 
-def test_google_start_only_on_device_and_configured(tmp_path):
+def test_google_login_from_notebook_by_pasting_address(tmp_path):
+    """Notebook: Google vráti prehliadač na 127.0.0.1 notebooku – adresa sa vloží do dashboardu."""
     with make_client(
-        tmp_path, calendar_sync_minutes=0, google_client_id="cid", google_client_secret="s"
+        tmp_path, calendar_sync_minutes=0, google_client_id=CID, google_client_secret="s"
     ) as c:
         c.post("/api/auth/setup", json={"username": "jaro", "password": PASSWORD}, headers=CSRF)
-        r = c.get("/api/calendar/google/start")  # predvolená adresa 127.0.0.1:8080 ≠ testserver
-        assert r.status_code == 400 and "priamo na displeji" in r.json()["detail"]
+        c.app.state.calendar.transport = httpx.MockTransport(web)
+        st = c.get("/api/calendar/status").json()
+        assert st["same_device"] is False  # predvolená adresa 127.0.0.1:8080 ≠ testserver
+        r = c.get("/api/calendar/google/start")
+        assert r.status_code == 200 and r.json()["same_device"] is False
+        q = parse_qs(urlparse(r.json()["url"]).query)
+        assert q["redirect_uri"] == ["http://127.0.0.1:8080/api/calendar/google/callback"]
+        pasted = f"http://127.0.0.1:8080/api/calendar/google/callback?state={q['state'][0]}&code=kod-123&scope=x"
+        bad = c.post(
+            "/api/calendar/google/finish", json={"url": "http://127.0.0.1:8080/nic"}, headers=CSRF
+        )
+        assert bad.status_code == 400 and "celú adresu" in bad.json()["detail"]
+        ok = c.post("/api/calendar/google/finish", json={"url": pasted}, headers=CSRF)
+        assert ok.status_code == 200, ok.text
+        ev = c.get("/api/calendar/events", params=window()).json()["events"]
+        assert [e["title"] for e in ev] == ["Servis auta"]
+        # zrušené prihlásenie
+        r = c.get("/api/calendar/google/start")
+        state = parse_qs(urlparse(r.json()["url"]).query)["state"][0]
+        denied = c.post(
+            "/api/calendar/google/finish",
+            json={"url": f"http://127.0.0.1:8080/x?error=access_denied&state={state}"},
+            headers=CSRF,
+        )
+        assert denied.status_code == 400 and "zrušené" in denied.json()["detail"]
+
+
+CID = "123-abc.apps.googleusercontent.com"
+
+
+def test_google_client_configured_in_app(tmp_path):
     with make_client(
         tmp_path,
         calendar_sync_minutes=0,
         google_redirect_uri="http://testserver/api/calendar/google/callback",
     ) as c:
-        c.post("/api/auth/login", json={"username": "jaro", "password": PASSWORD}, headers=CSRF)
+        c.post("/api/auth/setup", json={"username": "jaro", "password": PASSWORD}, headers=CSRF)
         r = c.get("/api/calendar/google/start")
         assert r.status_code == 400 and "nie je nastavený" in r.json()["detail"]
+        assert c.get("/api/calendar/status").json()["google_configured"] is False
+        web_json = json.dumps({"web": {"client_id": CID, "client_secret": "x"}})
+        r = c.put("/api/calendar/google/client", json={"client_id": web_json}, headers=CSRF)
+        assert r.status_code == 400 and "Desktop app" in r.json()["detail"]
+        r = c.put(
+            "/api/calendar/google/client",
+            json={"client_id": "zly-identifikator", "client_secret": "x"},
+            headers=CSRF,
+        )
+        assert r.status_code == 400
+        # celý stiahnutý JSON súbor klienta typu Desktop app
+        js = json.dumps({"installed": {"client_id": CID, "client_secret": "GOCSPX-TAJNE"}})
+        r = c.put("/api/calendar/google/client", json={"client_id": js}, headers=CSRF)
+        assert r.status_code == 200, r.text
+        st = c.get("/api/calendar/status")
+        assert st.json()["google_configured"] is True and st.json()["google_client_source"] == "app"
+        assert "GOCSPX" not in st.text
+        assert b"GOCSPX-TAJNE" not in (tmp_path / "solargroup-home.sqlite3").read_bytes()
+        assert c.get("/api/calendar/google/start").status_code == 200
+        assert c.delete("/api/calendar/google/client", headers=CSRF).status_code == 200
+        assert c.get("/api/calendar/status").json()["google_configured"] is False
+    with make_client(
+        tmp_path, calendar_sync_minutes=0, google_client_id=CID, google_client_secret="s"
+    ) as c:
+        c.post("/api/auth/login", json={"username": "jaro", "password": PASSWORD}, headers=CSRF)
+        assert c.get("/api/calendar/status").json()["google_client_source"] == "env"
+        r = c.put(
+            "/api/calendar/google/client",
+            json={"client_id": CID, "client_secret": "x"},
+            headers=CSRF,
+        )
+        assert r.status_code == 400 and "backend/.env" in r.json()["detail"]
+
+
+def _login_google(c) -> None:
+    state = parse_qs(urlparse(c.get("/api/calendar/google/start").json()["url"]).query)["state"][0]
+    r = c.get(
+        "/api/calendar/google/callback",
+        params={"code": "kod-123", "state": state},
+        follow_redirects=False,
+    )
+    assert "google=ok" in r.headers["location"], r.headers["location"]
+
+
+def test_google_relogin_refresh_and_revoked_token(cal):
+    _login_google(cal)
+    src = cal.get("/api/calendar/status").json()["sources"][0]
+    sid = src["id"]
+    r = cal.patch(
+        f"/api/calendar/sources/{sid}/calendars",
+        json={"cal_id": "sviatky", "selected": True},
+        headers=CSRF,
+    )
+    assert r.status_code == 200
+    _login_google(
+        cal
+    )  # opätovné prihlásenie toho istého účtu: bez duplicitného zdroja, výber ostáva
+    st = cal.get("/api/calendar/status").json()["sources"]
+    assert len(st) == 1 and st[0]["id"] == sid
+    assert [c["selected"] for c in st[0]["calendars"]] == [True, True]
+    svc = cal.app.state.calendar
+    svc._tokens.clear()  # access token vypršal → obnova cez refresh token (AT2)
+    asyncio.run(svc.sync_all())
+    st = cal.get("/api/calendar/status").json()["sources"][0]
+    assert st["last_error"] is None and st["last_ok"]
+
+    def revoked(req: httpx.Request) -> httpx.Response:
+        if str(req.url) == "https://oauth2.googleapis.com/token":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return web(req)
+
+    svc.transport = httpx.MockTransport(revoked)
+    svc._tokens.clear()
+    asyncio.run(svc.sync_all())
+    st = cal.get("/api/calendar/status").json()["sources"][0]
+    assert "invalid_grant" in st["last_error"] and "prihláste sa znova" in st["last_error"]
+    ev = cal.get("/api/calendar/events", params=window()).json()
+    assert ev["stale"] is True and [e["title"] for e in ev["events"]] == ["Servis auta"]
 
 
 def test_calendar_requires_login(client):

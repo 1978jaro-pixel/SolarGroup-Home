@@ -1491,7 +1491,8 @@ button.card__more {
   }
 }
 html.reduce-motion .pvl,
-html.saver-on .pvl {
+html.saver-on .pvl,
+html.display-asleep .pvl {
   display: none;
 }
 .pvs-lab {
@@ -3569,6 +3570,16 @@ html.kiosk input,
 html.kiosk textarea {
   -webkit-user-select: text;
   user-select: text;
+}
+/* Ochrana prvého dotyku po prebudení displeja – neviditeľná, nad všetkým */
+.wake-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: transparent;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .screensaver {
   position: fixed;

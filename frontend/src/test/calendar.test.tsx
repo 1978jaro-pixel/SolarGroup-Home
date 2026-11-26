@@ -30,9 +30,11 @@ const EV = (p: Partial<CalendarEvent>): CalendarEvent => ({
 
 let events: { events: CalendarEvent[]; sources: number; synced_at: string | null; stale: boolean };
 let calls: { method: string; path: string; body?: unknown }[] = [];
+let status: Record<string, unknown> = {};
 
 beforeEach(() => {
   calls = [];
+  status = {};
   events = { events: [EV({})], sources: 1, synced_at: new Date().toISOString(), stale: false };
   vi.stubGlobal(
     "fetch",
@@ -48,7 +50,9 @@ beforeEach(() => {
           google_login_host: "http://127.0.0.1:8080",
           sync_minutes: 10,
           sources: [{ id: "s1", kind: "ical", name: "Rodina", account: "", enabled: true, last_sync: null, last_ok: null, last_error: "", calendars: [] }],
+          ...status,
         };
+      if (path === "/api/calendar/google/start") body = { url: "https://accounts.google.com/o/oauth2/v2/auth?x=1", same_device: false };
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
     }),
   );
@@ -111,5 +115,42 @@ describe("Kalendár", () => {
     fireEvent.change(screen.getByPlaceholderText(/basic\.ics/), { target: { value: "https://calendar.google.com/x/basic.ics" } });
     fireEvent.click(screen.getByRole("button", { name: /Pridať iCal kalendár/ }));
     await waitFor(() => expect(calls).toContainEqual({ method: "POST", path: "/api/calendar/ical", body: { name: "Môj kalendár", url: "https://calendar.google.com/x/basic.ics" } }));
+  });
+});
+
+describe("Google Kalendár – nastavenie v dashboarde", () => {
+  it("uloží klienta Google zadaného v dashboarde", async () => {
+    render(
+      <MemoryRouter initialEntries={["/kalendar"]}>
+        <CalendarPage />
+      </MemoryRouter>,
+    );
+    fireEvent.change(await screen.findByPlaceholderText(/apps\.googleusercontent\.com/), { target: { value: "1-a.apps.googleusercontent.com" } });
+    fireEvent.change(screen.getByPlaceholderText(/GOCSPX/), { target: { value: "GOCSPX-x" } });
+    fireEvent.click(screen.getByRole("button", { name: /Uložiť klienta Google/ }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({ method: "PUT", path: "/api/calendar/google/client", body: { client_id: "1-a.apps.googleusercontent.com", client_secret: "GOCSPX-x" } }),
+    );
+  });
+
+  it("z notebooku: Google v novej karte, potom vloženie adresy a dokončenie", async () => {
+    status = { google_configured: true, google_client_source: "app", google_client_id: "1-a…", same_device: false };
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    render(
+      <MemoryRouter initialEntries={["/kalendar"]}>
+        <CalendarPage />
+      </MemoryRouter>,
+    );
+    const btn = await screen.findByRole("button", { name: /Pripojiť Google Kalendár/ });
+    await waitFor(() => expect(btn).toBeEnabled());
+    fireEvent.click(btn);
+    const input = await screen.findByPlaceholderText(/callback\?state/);
+    expect(open).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?x=1", "_blank", "noopener");
+    const back = "http://127.0.0.1:8080/api/calendar/google/callback?state=s&code=c";
+    fireEvent.change(input, { target: { value: back } });
+    fireEvent.click(screen.getByRole("button", { name: /Dokončiť prepojenie/ }));
+    await waitFor(() => expect(calls).toContainEqual({ method: "POST", path: "/api/calendar/google/finish", body: { url: back } }));
+    expect(await screen.findByText("Google Kalendár je prepojený.")).toBeInTheDocument();
   });
 });
