@@ -5,9 +5,15 @@ import { CalendarCard, CalendarPage, eventsOn } from "../pages/Calendar";
 import { easterSunday, holidayOn, holidaysOf, ymd } from "../utils/holidays";
 
 const today = new Date();
-// udalosť vždy v budúcnosti (o 2 h) – test nesmie závisieť od dennej hodiny, keď beží
-const SOON = new Date(Date.now() + 2 * 3600_000).toISOString();
-const SOON_END = new Date(Date.now() + 3 * 3600_000).toISOString();
+// udalosť o chvíľu (5–10 min) v miestnom čase s posunom – rovnaký tvar ako z backendu („…T21:30:00+01:00“);
+// test nesmie závisieť od dennej hodiny ani od časového pásma, v ktorom beží
+const localIso = (d: Date) => {
+  const off = -d.getTimezoneOffset();
+  const p = (n: number) => String(Math.trunc(Math.abs(n))).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00${off >= 0 ? "+" : "-"}${p(off / 60)}:${p(off % 60)}`;
+};
+const SOON = localIso(new Date(Date.now() + 5 * 60_000));
+const SOON_END = localIso(new Date(Date.now() + 10 * 60_000));
 const EV = (p: Partial<CalendarEvent>): CalendarEvent => ({
   source_id: "s1",
   cal_id: "c1",
