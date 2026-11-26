@@ -12,10 +12,17 @@ import "../styles/weather.css";
  * Mapa: OpenStreetMap, zrážky: RainViewer – obe cez backend (vyrovnávacia pamäť, prísne CSP).
  * Animácia beží iba po ťuknutí na Prehrať a sama sa zastaví; pri odchode zo stránky sa zastaví
  * prehrávanie aj obnovovanie snímok a mapa sa uvoľní z pamäte.
+ *
+ * RainViewer (bezplatná úroveň) má dlaždice najviac pri priblížení 7 – používame 512 px dlaždice
+ * (rozlíšenie ako pri priblížení 8), vrstva je polopriehľadná, aby bola mapa vždy čitateľná.
+ * V pamäti sú naraz najviac 2 vrstvy radaru (aktuálna a nasledujúca) – šetrí RAM Raspberry Pi 4.
  */
 
 const ZILINA: L.LatLngTuple = [49.2231, 18.7394];
-const BOUNDS = L.latLngBounds([47.4, 16.5], [50.0, 23.0]);
+const BOUNDS = L.latLngBounds([45.5, 12.5], [51.8, 25.5]); // rovnaká oblasť ako mapové dlaždice v backende
+const MIN_ZOOM = 7;
+const MAX_ZOOM = 11;
+const RADAR_OPACITY = 0.6;
 const FRAME_MS = 700;
 const MAX_LOOPS = 3;
 const REFRESH_MS = 5 * 60_000;
@@ -43,8 +50,8 @@ export function WeatherRadarPage() {
     const m = L.map(box.current, {
       center: ZILINA,
       zoom: 9,
-      minZoom: 7,
-      maxZoom: 13,
+      minZoom: MIN_ZOOM,
+      maxZoom: MAX_ZOOM,
       maxBounds: BOUNDS,
       maxBoundsViscosity: 0.8,
       zoomControl: false,
@@ -52,7 +59,18 @@ export function WeatherRadarPage() {
       fadeAnimation: false,
       zoomSnap: 1,
     });
-    L.tileLayer("/api/weather/map/{z}/{x}/{y}.png", { maxZoom: 13, minZoom: 7, className: "wxr-base", keepBuffer: 1 }).addTo(m);
+    const base = L.tileLayer("/api/weather/map/{z}/{x}/{y}.png", { maxZoom: MAX_ZOOM, minZoom: MIN_ZOOM, className: "wxr-base", keepBuffer: 1 });
+    // dlaždica, ktorá sa nenačítala (výpadok siete, obmedzenie OSM), sa raz skúsi znova – nie prázdny štvorec
+    base.on("tileerror", (e: L.TileErrorEvent) => {
+      const img = e.tile as HTMLImageElement & { sghRetry?: boolean };
+      if (img.sghRetry) return;
+      img.sghRetry = true;
+      const src = img.src;
+      window.setTimeout(() => {
+        if (map.current) img.src = `${src.split("?")[0]}?r=1`;
+      }, 4000);
+    });
+    base.addTo(m);
     L.circleMarker(ZILINA, { radius: 7, color: "#fff", weight: 2.5, fillColor: "#4aa3ff", fillOpacity: 1, interactive: false }).addTo(m);
     L.tooltip({ permanent: true, direction: "right", offset: [10, -8], className: "wxr-label", interactive: false }).setLatLng(ZILINA).setContent("Žilina").addTo(m);
     map.current = m;
@@ -87,13 +105,16 @@ export function WeatherRadarPage() {
     return () => window.clearInterval(id);
   }, [load]);
 
-  // zobrazenie vybranej snímky (vrstvy sa vytvárajú postupne, staré sa odstránia)
+  // zobrazenie vybranej snímky: aktuálna vrstva viditeľná, pri prehrávaní nasledujúca pripravená, ostatné preč
   useEffect(() => {
     const m = map.current;
     if (!m || !frames || idx < 0) return;
-    const keep = new Set(frames.frames.map((f) => f.time));
+    const cur = frames.frames[idx];
+    if (!cur) return;
+    const next = playing ? frames.frames[(idx + 1) % frames.frames.length] : undefined;
+    const wanted = new Set([cur.time, next?.time]);
     for (const [t, layer] of layers.current) {
-      if (!keep.has(t)) {
+      if (!wanted.has(t)) {
         layer.remove();
         layers.current.delete(t);
       }
@@ -101,27 +122,25 @@ export function WeatherRadarPage() {
     const show = (t: number) => {
       let layer = layers.current.get(t);
       if (!layer) {
+        // 512 px dlaždice pri priblížení radaru max_zoom: mapa pri priblížení max_zoom + 1 ich zobrazí 1 : 1
         layer = L.tileLayer(`/api/weather/radar/${t}/{z}/{x}/{y}.png`, {
-          maxNativeZoom: frames.max_zoom,
-          maxZoom: 13,
+          tileSize: 512,
+          zoomOffset: -1,
+          maxNativeZoom: frames.max_zoom + 1,
+          minZoom: MIN_ZOOM,
+          maxZoom: MAX_ZOOM,
           opacity: 0,
           className: "wxr-radar",
           keepBuffer: 0,
+          updateWhenZooming: false,
         });
         layer.addTo(m);
         layers.current.set(t, layer);
       }
       return layer;
     };
-    const cur = frames.frames[idx];
-    if (!cur) return;
-    for (const [t, layer] of layers.current) layer.setOpacity(t === cur.time ? 0.75 : 0);
-    show(cur.time).setOpacity(0.75);
-    // pri prehrávaní pripravíme nasledujúcu snímku vopred
-    if (playing) {
-      const next = frames.frames[(idx + 1) % frames.frames.length];
-      if (next) show(next.time);
-    }
+    show(cur.time).setOpacity(RADAR_OPACITY);
+    if (next && next.time !== cur.time) show(next.time).setOpacity(0);
   }, [frames, idx, playing]);
 
   // prehrávanie: najviac 3 kolá, potom zastaví na poslednej skutočnej snímke
@@ -210,12 +229,18 @@ export function WeatherRadarPage() {
       </div>
       <div className="wx-legend">
         <h3>Intenzita zrážok</h3>
-        <span className="wx-legend__bar" />
+        <div className="wx-legend__row">
+          <span className="wx-legend__name">Dážď</span>
+          <span className="wx-legend__bar wx-legend__bar--rain" />
+        </div>
+        <div className="wx-legend__row">
+          <span className="wx-legend__name">Sneh</span>
+          <span className="wx-legend__bar wx-legend__bar--snow" />
+        </div>
         <div className="wx-legend__lab">
           <span>slabé</span>
           <span>stredné</span>
           <span>silné</span>
-          <span>extrémne</span>
         </div>
       </div>
       <div className="wx-attr">© OpenStreetMap prispievatelia · {frames?.attribution ?? "Radar: RainViewer"}</div>

@@ -9,11 +9,11 @@ PASSWORD = "velmi-tajne-heslo"
 
 
 def make_client(tmp_path, client_ip="127.0.0.1", **overrides) -> TestClient:
+    overrides.setdefault("weather_enabled", False)  # testy nikdy nevolajú skutočné Open-Meteo
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
         frontend_dist=tmp_path / "no-dist",
-        weather_enabled=False,
         **overrides,
     )
     return TestClient(create_app(settings), client=(client_ip, 50000))

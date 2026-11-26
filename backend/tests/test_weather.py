@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -12,6 +13,11 @@ from app.weather_maps import USER_AGENT, WeatherMaps
 from .conftest import CSRF, PASSWORD, make_client
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+# hlavička PNG: IHDR 512 × 512, typ farby 6 (RGBA) = radarová snímka; 3 = paleta (chybová dlaždica)
+RADAR_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x02\x00\x00\x00\x02\x00\x08\x06" + b"0" * 40
+)
+ERROR_PNG = RADAR_PNG[:25] + b"\x03" + RADAR_PNG[26:]
 
 
 def om_payload(days=7):
@@ -105,12 +111,36 @@ def test_open_meteo_request_cache_and_offline(tmp_path):
     assert r.status == "offline" and r.data is None
 
 
-def test_demo_weather_has_week_and_hours(authed):
-    w = authed.get("/api/weather").json()
-    assert (
-        w["source"] == "demo" and len(w["data"]["daily"]) == 7 and len(w["data"]["hourly"]) == 168
-    )
-    assert w["data"]["daily"][0]["sunrise"] and w["data"]["gust_kmh"] is not None
+def test_demo_mode_uses_real_weather(tmp_path):
+    """DEMO simuluje iba zariadenia – počasie je vždy z Open-Meteo, nikdy vymyslené."""
+    with make_client(tmp_path, mode="demo", weather_enabled=True) as c:
+        c.post("/api/auth/setup", json={"username": "jaro", "password": PASSWORD}, headers=CSRF)
+        c.app.state.adapters.weather.transport = httpx.MockTransport(
+            lambda req: httpx.Response(200, json=om_payload())
+        )
+        w = c.get("/api/weather").json()
+        assert w["source"] == "live" and w["status"] == "ok"
+        assert w["data"]["temp"] == 9.1 and len(w["data"]["daily"]) == 7
+        assert c.get("/api/energy/snapshot").json()["source"] == "demo"  # zariadenia ostávajú DEMO
+
+
+def test_weather_not_stale_within_refresh_window(tmp_path):
+    from datetime import timedelta
+
+    from app.adapters.base import now_utc
+    from app.routers.devices import WEATHER_STALE_S
+
+    with make_client(tmp_path, weather_enabled=True) as c:
+        c.post("/api/auth/setup", json={"username": "jaro", "password": PASSWORD}, headers=CSRF)
+        a = c.app.state.adapters.weather
+        a._cache = (now_utc() - timedelta(minutes=9), parse_open_meteo(om_payload()))
+        assert c.get("/api/weather").json()["status"] == "ok"  # 9 min staré (obnova o minútu) je OK
+        a._cache = (now_utc() - timedelta(seconds=WEATHER_STALE_S + 60), a._cache[1])
+        a.transport = httpx.MockTransport(
+            lambda req: (_ for _ in ()).throw(httpx.ConnectError("x", request=req))
+        )
+        r = c.get("/api/weather").json()
+        assert r["status"] == "offline" and r["data"]["temp"] == 9.1  # posledné údaje s označením
 
 
 # --- radar a mapa -------------------------------------------------------------
@@ -137,9 +167,11 @@ def maps_client(tmp_path):
         u = str(req.url)
         if u.endswith("weather-maps.json"):
             return httpx.Response(200, json=INDEX)
-        if u.startswith("https://tilecache.rainviewer.com/v2/radar/") or u.startswith(
-            "https://tile.openstreetmap.org/"
-        ):
+        if u.startswith("https://tilecache.rainviewer.com/v2/radar/abc123/"):
+            return httpx.Response(200, content=ERROR_PNG, headers={"content-type": "image/png"})
+        if u.startswith("https://tilecache.rainviewer.com/v2/radar/"):
+            return httpx.Response(200, content=RADAR_PNG, headers={"content-type": "image/png"})
+        if u.startswith("https://tile.openstreetmap.org/"):
             return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
         return httpx.Response(404)
 
@@ -156,11 +188,13 @@ def test_radar_frames_and_tiles(maps_client):
     assert [f["time"] for f in j["frames"]] == [1761900000, 1761900600]
     assert j["max_zoom"] == 7 and "RainViewer" in j["attribution"] and "host" not in j
     r = c.get("/api/weather/radar/1761900600/7/70/44.png")
-    assert r.status_code == 200 and r.content == PNG and r.headers["content-type"] == "image/png"
+    assert (
+        r.status_code == 200 and r.content == RADAR_PNG and r.headers["content-type"] == "image/png"
+    )
     tile_req = calls[-1]
     assert (
         str(tile_req.url)
-        == "https://tilecache.rainviewer.com/v2/radar/def456/256/7/70/44/2/1_1.png"
+        == "https://tilecache.rainviewer.com/v2/radar/def456/512/7/70/44/2/1_1.png"
     )
     assert tile_req.headers["user-agent"] == USER_AGENT
     n = len(calls)
@@ -168,6 +202,9 @@ def test_radar_frames_and_tiles(maps_client):
     assert len(calls) == n  # z vyrovnávacej pamäte
     assert c.get("/api/weather/radar/1761900600/8/140/88.png").status_code == 404  # nad limit
     assert c.get("/api/weather/radar/123/7/70/44.png").status_code == 404  # neznáma snímka
+    # chybová dlaždica RainViewer (paletové PNG „Zoom Level Not Supported“) sa neposiela
+    assert c.get("/api/weather/radar/1761900000/7/70/44.png").status_code == 404
+    assert not any(k.startswith("1761900000/") for k in c.app.state.maps._radar)
 
 
 def test_map_tiles_bbox_and_disk_cache(maps_client, tmp_path):
@@ -221,3 +258,29 @@ def test_map_cache_is_bounded(tmp_path):
     assert maps.prune_tiles(max_files=10) == 3
     left = sorted(p.name for p in (tmp_path / "map-tiles").rglob("*.png"))
     assert len(left) == 10 and "0.png" not in left and "1.png" not in left
+
+
+def test_open_meteo_backoff_on_rate_limit_and_errors(tmp_path):
+    """Pri limite (429) ani pri výpadku sa API nevolá pri každom načítaní stránky."""
+    calls = []
+
+    def limited(req):
+        calls.append(req)
+        return httpx.Response(429, headers={"Retry-After": "11536"}, json={"error": True})
+
+    a = OpenMeteoWeather(True, 49.22, 18.74, transport=httpx.MockTransport(limited))
+    r = asyncio.run(a.current())
+    assert r.status == "offline" and "limit" in r.message and r.data is None
+    asyncio.run(a.current())
+    assert len(calls) == 1  # druhé načítanie počká (Retry-After, najviac 1 h)
+    assert 3500 < a._retry_at - time.monotonic() <= 3600
+
+    def down(req):
+        calls.append(req)
+        raise httpx.ConnectError("offline", request=req)
+
+    b = OpenMeteoWeather(True, 49.22, 18.74, transport=httpx.MockTransport(down))
+    n = len(calls)
+    asyncio.run(b.current())
+    asyncio.run(b.current())
+    assert len(calls) == n + 1 and b._backoff == 60  # ďalší pokus o minútu, potom 2, 4 … 10 min

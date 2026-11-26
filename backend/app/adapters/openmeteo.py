@@ -10,8 +10,10 @@ s označením OFFLINE a časom aktualizácie – nikdy ako aktuálne údaje.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +28,9 @@ log = logging.getLogger(__name__)
 URL = "https://api.open-meteo.com/v1/forecast"
 TIMEOUT = httpx.Timeout(8.0)
 CACHE_SECONDS = 600
+RETRY_MIN_S = 60  # po chybe najskôr o minútu, potom dvojnásobne až po 10 minút
+RETRY_MAX_S = 600
+RETRY_AFTER_MAX_S = 3600  # pri limite (HTTP 429) podľa Retry-After, najviac hodinu
 
 CURRENT = (
     "temperature_2m,apparent_temperature,relative_humidity_2m,is_day,precipitation,weather_code,"
@@ -148,6 +153,10 @@ class OpenMeteoWeather(WeatherAdapter):
         self.cache_file = cache_file
         self.transport = transport
         self._cache: tuple[datetime, Weather] | None = self._load()
+        self._lock = asyncio.Lock()
+        self._retry_at = 0.0  # time.monotonic(), dovtedy sa API nevolá
+        self._backoff = 0.0
+        self._fail_msg = "Služba počasia neodpovedá (bez internetu?)"
 
     def _load(self) -> tuple[datetime, Weather] | None:
         if not self.cache_file or not self.cache_file.exists():
@@ -178,11 +187,27 @@ class OpenMeteoWeather(WeatherAdapter):
         except OSError as exc:
             log.info("Predpoveď sa nepodarilo uložiť: %s", exc)
 
+    def _stale_reading(self, message: str):
+        if self._cache:
+            # posledná uložená predpoveď – zreteľne ako OFFLINE s časom aktualizácie
+            r = offline("live", f"{message} – posledná uložená predpoveď", self._cache[0])
+            return r.model_copy(update={"data": self._cache[1]})
+        return offline("live", message)
+
     async def current(self):
         if not self.enabled:
             return unavailable("live", "Počasie je vypnuté v nastaveniach")
         if self._cache and (now_utc() - self._cache[0]).total_seconds() < CACHE_SECONDS:
             return ok("live", self._cache[1], self._cache[0])
+        async with self._lock:  # súbežné žiadosti (karta + stránka) = jedno volanie API
+            if self._cache and (now_utc() - self._cache[0]).total_seconds() < CACHE_SECONDS:
+                return ok("live", self._cache[1], self._cache[0])
+            if time.monotonic() < self._retry_at:
+                # po chybe sa API nevolá pri každom načítaní stránky (šetrí denný limit)
+                return self._stale_reading(self._fail_msg)
+            return await self._fetch()
+
+    async def _fetch(self):
         params = {
             "latitude": self.lat,
             "longitude": self.lon,
@@ -196,17 +221,27 @@ class OpenMeteoWeather(WeatherAdapter):
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT, transport=self.transport) as client:
                 resp = await client.get(URL, params=params)
+                if resp.status_code == 429:
+                    try:
+                        wait = float(resp.headers.get("Retry-After", RETRY_MAX_S))
+                    except ValueError:
+                        wait = RETRY_MAX_S
+                    self._retry_at = time.monotonic() + min(
+                        max(wait, RETRY_MIN_S), RETRY_AFTER_MAX_S
+                    )
+                    self._fail_msg = "Prekročený limit služby počasia"
+                    log.warning("Open-Meteo: limit volaní (429), ďalší pokus o %.0f s", wait)
+                    return self._stale_reading(self._fail_msg)
                 resp.raise_for_status()
                 weather = parse_open_meteo(resp.json())
         except (httpx.HTTPError, KeyError, TypeError, ValueError, ValidationError) as exc:
             log.info("Počasie nedostupné: %s", exc)
-            if self._cache:
-                # posledná uložená predpoveď – zreteľne ako OFFLINE s časom aktualizácie
-                r = offline(
-                    "live", "Služba počasia neodpovedá – posledná uložená predpoveď", self._cache[0]
-                )
-                return r.model_copy(update={"data": self._cache[1]})
-            return offline("live", "Služba počasia neodpovedá (bez internetu?)")
+            self._backoff = min(RETRY_MAX_S, max(RETRY_MIN_S, self._backoff * 2))
+            self._retry_at = time.monotonic() + self._backoff
+            self._fail_msg = "Služba počasia neodpovedá (bez internetu?)"
+            return self._stale_reading(self._fail_msg)
+        self._backoff = 0.0
+        self._retry_at = 0.0
         self._cache = (now_utc(), weather)
         self._save()
         return ok("live", weather, self._cache[0])

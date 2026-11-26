@@ -61,7 +61,13 @@ fi
 # služby pre funkcie (rádio, kalendár, počasie, radar, mapa) – ich výpadok aktualizáciu neblokuje
 for u in https://api.open-meteo.com/v1/forecast https://api.rainviewer.com/public/weather-maps.json https://tile.openstreetmap.org/10/565/350.png https://all.api.radio-browser.info/json/servers https://oauth2.googleapis.com https://www.googleapis.com/calendar/v3/ https://calendar.google.com; do
   code=$(curl -s -o /dev/null -m 8 -A "SolarGroupHome-preflight (private home dashboard)" -w '%{http_code}' "$u")
-  [ "$code" != 000 ] && ok "internet: $u (HTTP $code)" || warn "nedostupné: $u (aktualizáciu neblokuje, funkcia nebude fungovať)"
+  if [ "$code" = 000 ]; then
+    warn "nedostupné: $u (aktualizáciu neblokuje, funkcia nebude fungovať)"
+  elif [ "$code" = 429 ] || [ "$code" = 403 ]; then
+    warn "$u odmieta žiadosti (HTTP $code – limit alebo blokovanie tejto IP adresy); aplikácia použije posledné uložené údaje"
+  else
+    ok "internet: $u (HTTP $code)"
+  fi
 done
 
 env="$HOME/.config/solargroup-home/kiosk.env"

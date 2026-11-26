@@ -21,7 +21,7 @@ cp -a backend/app "$STAGE/backend/app"
 cp backend/requirements.txt backend/.env.example "$STAGE/backend/"
 cp -a frontend/dist "$STAGE/frontend/dist"
 cp -a deploy docs scripts "$STAGE/"
-cp README.md "$STAGE/"
+cp README.md CHANGELOG.md "$STAGE/"
 cp deploy/pi/install-pi-update.sh deploy/pi/sgh-rollback.sh deploy/pi/sgh-install-lib.sh deploy/pi/sgh-full-backup.sh deploy/pi/sgh-preflight.sh "$STAGE/"
 find "$STAGE" -name '__pycache__' -prune -exec rm -rf {} +
 echo "$VERSION" >"$STAGE/VERSION"

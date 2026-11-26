@@ -1011,23 +1011,41 @@ body:has(.wxp) {
   color: var(--wx-text2);
   margin-bottom: 7px;
 }
-/* farebná schéma RainViewer č. 2 „Universal Blue“ */
+/* farby podľa skutočných dlaždíc RainViewer (bezplatná úroveň, overené 26. 11. 2026) */
+.wx-legend__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.wx-legend__name {
+  width: 38px;
+  font-size: 11.5px;
+  color: var(--wx-text2);
+}
 .wx-legend__bar {
+  flex: 1;
   display: block;
-  height: 10px;
+  height: 9px;
   border-radius: 6px;
-  background: linear-gradient(90deg, #9be1ff, #3fa5ff 22%, #1f5fd6 40%, #f7e23b 58%, #ff8c1a 72%, #e83030 86%, #c53fd8);
+}
+.wx-legend__bar--rain {
+  background: linear-gradient(90deg, #88ddee, #1baee2 30%, #0077aa 58%, #004768 80%, #ffee00);
+}
+.wx-legend__bar--snow {
+  background: linear-gradient(90deg, #bfffff, #a5e5ff 35%, #85c5ff 65%, #5b9bff);
 }
 .wx-legend__lab {
   display: flex;
   justify-content: space-between;
+  padding-left: 46px;
   font-size: 11.5px;
   margin-top: 5px;
 }
 .wx-attr {
   position: absolute;
   right: 14px;
-  bottom: 94px;
+  bottom: 124px;
   font-size: 10px;
   color: #a9bbd6;
   padding: 2px 8px;

@@ -6,6 +6,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from ..adapters import AdapterSet, AdapterUnavailable
+from ..adapters.base import mark_stale
 from ..adapters.demo import local_now
 from ..auth import require_user
 from ..db import Database
@@ -154,6 +155,10 @@ def intercom(request: Request, a: AdapterSet = Depends(get_adapters)) -> Reading
 # --- Počasie ------------------------------------------------------------------------
 
 
+# Počasie sa obnovuje každých 10 minút – neaktuálne je až po troch zmeškaných obnovách
+WEATHER_STALE_S = 1800
+
+
 @router.get("/weather")
-async def weather(request: Request, a: AdapterSet = Depends(get_adapters)) -> Reading:
-    return finalize(request, await a.weather.current())
+async def weather(a: AdapterSet = Depends(get_adapters)) -> Reading:
+    return mark_stale(await a.weather.current(), WEATHER_STALE_S)

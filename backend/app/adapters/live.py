@@ -130,6 +130,16 @@ class TapoCameras(CameraAdapter):
         return unavailable("live", "Kamera zatiaľ nie je pripojená")
 
 
+def build_weather(settings) -> OpenMeteoWeather:
+    """Skutočné počasie pre LIVE aj DEMO režim (DEMO simuluje iba zariadenia)."""
+    return OpenMeteoWeather(
+        settings.weather_enabled,
+        settings.weather_lat,
+        settings.weather_lon,
+        cache_file=settings.data_path / "weather-cache.json",
+    )
+
+
 def build_live(settings) -> AdapterSet:
     return AdapterSet(
         source="live",
@@ -139,10 +149,5 @@ def build_live(settings) -> AdapterSet:
         lights=UnconfiguredLights(),
         blinds=UnconfiguredBlinds(),
         cameras=TapoCameras(),
-        weather=OpenMeteoWeather(
-            settings.weather_enabled,
-            settings.weather_lat,
-            settings.weather_lon,
-            cache_file=settings.data_path / "weather-cache.json",
-        ),
+        weather=build_weather(settings),
     )

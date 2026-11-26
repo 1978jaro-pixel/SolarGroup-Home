@@ -6,8 +6,10 @@ takže server nemôže byť zneužitý na sťahovanie ľubovoľných adries.
 
 Podmienky (overené 31. 10. 2026, pred nasadením skontrolovať znova):
 * RainViewer – bezplatné API pre osobné a vzdelávacie použitie, povinné uvedenie zdroja
-  („Radar: RainViewer“). Posledné ~2 hodiny po 10 minútach. Bezplatná úroveň má obmedzené
-  priblíženie (``radar_max_zoom``); pri väčšom priblížení prehliadač dlaždicu len zväčší.
+  („Radar: RainViewer“). Posledné ~2 hodiny po 10 minútach, bez predpovede (nowcast).
+  Overené 26. 11. 2026: dlaždice existujú najviac pri priblížení 7 (vyššie vracia nepriehľadnú
+  chybovú dlaždicu „Zoom Level Not Supported“), voľba farebnej schémy sa ignoruje (jedna schéma),
+  podporované sú dlaždice 256 aj 512 px. Používame 512 px pri priblížení 7 = rozlíšenie ako pri 8.
 * OpenStreetMap – dlaždice tile.openstreetmap.org pri malom používaní, s uvedením
   „© OpenStreetMap prispievatelia“, s vlastnou identifikáciou aplikácie (User-Agent)
   a s ukladaním dlaždíc (tu 30 dní na disku). Iba oblasť okolo Slovenska.
@@ -40,14 +42,26 @@ TIMEOUT = httpx.Timeout(8.0)
 FRAMES_TTL = 300  # s – zoznam snímok radaru
 RADAR_TILE_TTL = 1800  # snímka sa už nemení, staršie ako 2 h zmiznú zo zoznamu
 MAP_TILE_TTL = 30 * 86400
-MAX_RADAR_TILES = 400  # ~20 kB/dlaždica → ~8 MB RAM najviac
+MAX_RADAR_TILES = 200  # ~30 kB/dlaždica 512 px → ~6 MB RAM najviac
+RADAR_TILE_SIZE = 512
+OSM_CONCURRENCY = 2  # pravidlá OSM: najviac 2 súčasné spojenia
 # oblasť mapového podkladu (Slovensko a okolie) – chráni disk pred neobmedzeným rastom
-BBOX = (47.4, 16.5, 50.0, 23.0)  # lat_min, lon_min, lat_max, lon_max
-MAP_ZOOM = (6, 13)
+BBOX = (
+    45.5,
+    12.5,
+    51.8,
+    25.5,
+)  # lat_min, lon_min, lat_max, lon_max (SK a susedia – celá obrazovka pri min. priblížení)
+MAP_ZOOM = (6, 12)
 MAX_MAP_TILES = 3000  # ~15 kB/dlaždica → najviac ~45 MB na SD karte
 PRUNE_EVERY = 100  # kontrola veľkosti pamäte po každých 100 nových dlaždiciach
 PATH_RE = re.compile(r"^/v2/radar/[A-Za-z0-9_-]{1,64}$")
 PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def is_rgba_png(data: bytes) -> bool:
+    """Radarové snímky sú PNG s priehľadnosťou (typ 6); chybové dlaždice RainViewer sú paletové."""
+    return len(data) > 26 and data[12:16] == b"IHDR" and data[25] == 6
 
 
 class MapError(Exception):
@@ -99,6 +113,7 @@ class WeatherMaps:
         self._radar: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
         self._writes = 0
         self._lock = asyncio.Lock()
+        self._osm = asyncio.Semaphore(OSM_CONCURRENCY)
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -155,8 +170,12 @@ class WeatherMaps:
         if hit and time.monotonic() - hit[0] < RADAR_TILE_TTL:
             self._radar.move_to_end(key)
             return hit[1]
-        url = f"{host}{frame.path}/256/{z}/{x}/{y}/{self.radar_color}/1_1.png"
+        # 1_1 = vyhladené + sneh (sneh má vlastné bledomodré odtiene)
+        url = f"{host}{frame.path}/{RADAR_TILE_SIZE}/{z}/{x}/{y}/{self.radar_color}/1_1.png"
         data = await self._fetch_png(url)
+        if not is_rgba_png(data):
+            # chybová dlaždica (napr. „Zoom Level Not Supported“) – radšej nič než tmavý obdĺžnik
+            raise MapError(404, "Dlaždica radaru nie je k dispozícii")
         self._radar[key] = (time.monotonic(), data)
         while len(self._radar) > MAX_RADAR_TILES:
             self._radar.popitem(last=False)
@@ -169,7 +188,8 @@ class WeatherMaps:
         if path.exists() and time.time() - path.stat().st_mtime < MAP_TILE_TTL:
             return path.read_bytes()
         try:
-            data = await self._fetch_png(OSM_TILE.format(z=z, x=x, y=y))
+            async with self._osm:
+                data = await self._fetch_png(OSM_TILE.format(z=z, x=x, y=y))
         except MapError:
             if path.exists():  # bez internetu radšej staršia dlaždica než nič
                 return path.read_bytes()
